@@ -1,0 +1,93 @@
+name: ai-tomatic-tok
+x-backend: &backend
+  build: ./backend
+  environment:
+    APP_ENV: "${APP_ENV:-development}"
+    APP_ORIGIN: "${APP_ORIGIN:-}"
+    STUDIO_PASSWORD: "${STUDIO_PASSWORD:-}"
+    STUDIO_KEY: "${STUDIO_KEY:-}"
+    DATABASE_URL: "postgresql+psycopg://studio:${POSTGRES_PASSWORD:-local_dev_only}@db:5432/studio"
+    REDIS_URL: redis://redis:6379/0
+  volumes:
+    - media:/data
+  restart: unless-stopped
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: studio
+      POSTGRES_USER: studio
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-local_dev_only}"
+    volumes: [database:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U studio -d studio"]
+      interval: 4s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redis:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 4s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  migrate:
+    <<: *backend
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+  api:
+    <<: *backend
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 8s
+      timeout: 4s
+      retries: 12
+  worker:
+    <<: *backend
+    command: ["celery", "-A", "app.worker", "worker", "--loglevel=INFO", "--concurrency=1"]
+    depends_on:
+      api:
+        condition: service_healthy
+  scheduler:
+    <<: *backend
+    command: ["celery", "-A", "app.worker", "beat", "--loglevel=INFO", "--schedule=/data/beat"]
+    depends_on:
+      api:
+        condition: service_healthy
+  frontend:
+    build: ./frontend
+    ports: ["127.0.0.1:${STUDIO_PORT:-3037}:3000"]
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+  caddy:
+    image: caddy:2-alpine
+    profiles: [https]
+    environment:
+      STUDIO_DOMAIN: "${STUDIO_DOMAIN:-localhost}"
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+    depends_on: [frontend]
+    restart: unless-stopped
+
+volumes:
+  database:
+  redis:
+  media:
+  caddy:

@@ -1,0 +1,20 @@
+services:
+  api:
+    environment:
+      STUDIO_ORIGIN_SECRET: "${STUDIO_ORIGIN_SECRET:?Set STUDIO_ORIGIN_SECRET for the Vercel API origin}"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          from os import environ
+          from urllib.request import Request, urlopen
+          request = Request('http://localhost:8000/health', headers={'X-Studio-Origin': environ['STUDIO_ORIGIN_SECRET']})
+          urlopen(request, timeout=3).close()
+  caddy:
+    volumes:
+      - ./Caddyfile.vercel:/etc/caddy/Caddyfile:ro
+    depends_on: !override
+      api:
+        condition: service_healthy
